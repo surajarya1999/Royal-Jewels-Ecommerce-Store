@@ -3,6 +3,23 @@ import { useState, useEffect } from 'react';
 import { Package, Truck, CheckCircle2, Clock, Loader2, MapPin } from 'lucide-react';
 import API from '../../services/api';
 
+const getAllLocalOrders = () => {
+    const allLocal = [];
+    try {
+        Object.keys(localStorage).forEach((key) => {
+            if (key.startsWith('royal_jewels_orders')) {
+                const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+                if (Array.isArray(parsed)) {
+                    allLocal.push(...parsed);
+                }
+            }
+        });
+    } catch (err) {
+        console.warn('Error reading local orders:', err);
+    }
+    return allLocal;
+};
+
 const AdminOrders = () => {
     const [orders, setOrders] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -16,15 +33,15 @@ const AdminOrders = () => {
                 let backendOrders = [];
                 try {
                     const res = await API.get('/orders');
-                    backendOrders = res.data.orders || res.data || [];
+                    backendOrders = res.data?.orders || res.data || [];
                 } catch {
                     console.log('Backend orders not reachable, using local storage');
                 }
 
-                const localOrders = JSON.parse(localStorage.getItem('royal_jewels_orders') || '[]');
-                const combined = [...localOrders, ...backendOrders];
+                const localOrders = getAllLocalOrders();
+                const combined = [...(Array.isArray(backendOrders) ? backendOrders : []), ...localOrders];
                 const uniqueOrders = Array.from(
-                    new Map(combined.map((o) => [o.orderId || o._id, o])).values()
+                    new Map(combined.map((o) => [o.orderId || o.paymentId || o._id, o])).values()
                 );
 
                 if (isMounted) setOrders(uniqueOrders);
@@ -44,7 +61,7 @@ const AdminOrders = () => {
         setUpdatingId(targetId);
 
         try {
-            // 1. Backend API par status update bhejein (Localhost & Live Atlas)
+            // 1. Backend API par status update bhejein
             try {
                 await API.put(`/orders/${targetId}/status`, {
                     status: newStatus,
@@ -53,14 +70,24 @@ const AdminOrders = () => {
                 console.log('Updated locally (backend sync skipped)');
             }
 
-            // 2. LocalStorage mein bhi update karein taaki immediate sync rahe
-            const localOrders = JSON.parse(localStorage.getItem('royal_jewels_orders') || '[]');
-            const updatedLocal = localOrders.map((o) =>
-                (o.orderId === order.orderId || o._id === order._id)
-                    ? { ...o, orderStatus: newStatus, status: newStatus }
-                    : o
-            );
-            localStorage.setItem('royal_jewels_orders', JSON.stringify(updatedLocal));
+            // 2. Saari user-specific localStorage keys mein bhi status sync karein
+            Object.keys(localStorage).forEach((key) => {
+                if (key.startsWith('royal_jewels_orders')) {
+                    try {
+                        const list = JSON.parse(localStorage.getItem(key) || '[]');
+                        if (Array.isArray(list)) {
+                            const updated = list.map((o) =>
+                                (o.orderId === order.orderId || o._id === order._id)
+                                    ? { ...o, orderStatus: newStatus, status: newStatus }
+                                    : o
+                            );
+                            localStorage.setItem(key, JSON.stringify(updated));
+                        }
+                    } catch {
+                        // ignore malformed storage entry
+                    }
+                }
+            });
 
             // 3. UI state update karein
             setOrders((prev) =>

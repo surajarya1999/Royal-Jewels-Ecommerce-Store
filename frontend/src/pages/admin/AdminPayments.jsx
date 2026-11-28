@@ -3,6 +3,23 @@ import { useState, useEffect } from 'react';
 import { ShieldCheck, Download, Loader2, CreditCard } from 'lucide-react';
 import API from '../../services/api';
 
+const getAllLocalOrders = () => {
+    const allLocal = [];
+    try {
+        Object.keys(localStorage).forEach((key) => {
+            if (key.startsWith('royal_jewels_orders')) {
+                const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+                if (Array.isArray(parsed)) {
+                    allLocal.push(...parsed);
+                }
+            }
+        });
+    } catch (err) {
+        console.warn('Error reading local orders:', err);
+    }
+    return allLocal;
+};
+
 export default function AdminPayments() {
     const [transactions, setTransactions] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -15,36 +32,43 @@ export default function AdminPayments() {
                 let fetchedData = [];
                 try {
                     const response = await API.get('/orders');
-                    fetchedData = response.data.orders || response.data || [];
+                    fetchedData = response.data?.orders || response.data || [];
                 } catch {
                     console.warn("Backend server not reachable for payments audit, using local storage fallback.");
                 }
 
-                // LocalStorage fallback merge
-                const localOrders = JSON.parse(localStorage.getItem('royal_jewels_orders') || '[]');
-                const combined = [...localOrders, ...fetchedData];
+                // Merge all user-specific & legacy localStorage keys
+                const localOrders = getAllLocalOrders();
+                const combined = [...(Array.isArray(fetchedData) ? fetchedData : []), ...localOrders];
 
                 // Remove duplicates and format structure
                 const formatted = Array.from(
                     new Map(combined.map((tx) => [tx.paymentId || tx.orderId || tx._id, tx])).values()
-                ).map((tx, index) => ({
-                    id: tx.paymentId || tx.orderId || `pay_royal_${index + 1}`,
-                    customer: tx.fullName || tx.name || 'Valued Guest',
-                    date: tx.createdAt
-                        ? new Date(tx.createdAt).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric'
-                        })
-                        : 'Recent',
-                    item:
-                        tx.items && tx.items.length > 0
-                            ? tx.items[0].name
-                            : tx.item || 'Royal Fine Jewellery Set',
-                    amount: `₹${Number(tx.amount || 0).toLocaleString('en-IN')}`,
-                    method: tx.paymentId ? 'Razorpay Online' : 'UPI / Direct',
-                    status: 'SUCCESS'
-                }));
+                ).map((tx, index) => {
+                    const rawAmount = tx.amount ?? tx.totalPrice ?? 0;
+                    const numAmount = typeof rawAmount === 'number'
+                        ? rawAmount
+                        : Number(String(rawAmount).replace(/[^\d.]/g, '')) || 0;
+
+                    return {
+                        id: tx.paymentId || tx.orderId || `pay_royal_${index + 1}`,
+                        customer: tx.fullName || tx.name || tx.email || 'Valued Guest',
+                        date: tx.createdAt
+                            ? new Date(tx.createdAt).toLocaleDateString('en-IN', {
+                                day: '2-digit',
+                                month: 'short',
+                                year: 'numeric'
+                            })
+                            : 'Recent',
+                        item:
+                            tx.items && tx.items.length > 0
+                                ? tx.items.map((i) => i.name).join(', ')
+                                : tx.item || 'Royal Fine Jewellery Set',
+                        amount: `₹${numAmount.toLocaleString('en-IN')}`,
+                        method: tx.paymentId ? 'Razorpay Online' : 'UPI / Direct',
+                        status: 'SUCCESS'
+                    };
+                });
 
                 if (isMounted) setTransactions(formatted);
             } catch (error) {
@@ -60,7 +84,7 @@ export default function AdminPayments() {
         };
     }, []);
 
-    // CSV Export Handler (with UTF-8 BOM so ₹ symbol renders cleanly in Excel)
+    // CSV Export Handler
     const handleExportCSV = () => {
         if (transactions.length === 0) {
             alert("No transactions available to export.");

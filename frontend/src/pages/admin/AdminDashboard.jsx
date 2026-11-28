@@ -13,7 +13,7 @@ import {
   Loader2,
   Package
 } from 'lucide-react';
-import axios from 'axios';
+import API from '../../services/api';
 
 // Dedicated Component Imports
 import AddJewelry from './AddJewelry';
@@ -22,7 +22,23 @@ import AdminContact from './AdminContact';
 import ManageCatalog from './ManageCatalog';
 import AdminOrders from './AdminOrders';
 
-const API_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
+// Helper: Saare localStorage keys (royal_jewels_orders & royal_jewels_orders_*) se orders nikalne ke liye
+const getAllLocalOrders = () => {
+  const allLocal = [];
+  try {
+    Object.keys(localStorage).forEach((key) => {
+      if (key.startsWith('royal_jewels_orders')) {
+        const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+        if (Array.isArray(parsed)) {
+          allLocal.push(...parsed);
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('Error reading local orders:', err);
+  }
+  return allLocal;
+};
 
 const AdminDashboard = ({ onBackToStore }) => {
   const [activeTab, setActiveTab] = useState('analytics');
@@ -45,56 +61,66 @@ const AdminDashboard = ({ onBackToStore }) => {
         let products = [];
         let contacts = [];
 
-        // 1. Fetch Orders / Revenue (Backend + LocalStorage Fallback)
+        // 1. Fetch Orders / Revenue (Backend + All LocalStorage Keys Fallback)
         try {
-          const resOrders = await axios.get(`${API_URL}/api/orders`);
-          orders = resOrders.data.orders || resOrders.data || [];
-        } catch {
-          console.log('Backend orders offline, falling back to localStorage');
+          const resOrders = await API.get('/orders');
+          orders = resOrders.data?.orders || resOrders.data || [];
+        } catch (err) {
+          console.warn('Backend orders fetch warning:', err.message);
         }
 
-        const localOrders = JSON.parse(localStorage.getItem('royal_jewels_orders') || '[]');
-        const combinedOrders = [...localOrders, ...orders];
+        const localOrders = getAllLocalOrders();
+        const combinedOrders = [...(Array.isArray(orders) ? orders : []), ...localOrders];
         // Unique orders based on ID
-        orders = Array.from(new Map(combinedOrders.map((o) => [o.orderId || o._id, o])).values());
+        orders = Array.from(
+          new Map(combinedOrders.map((o) => [o.orderId || o.paymentId || o._id, o])).values()
+        );
 
         // 2. Fetch Products
         try {
-          const resProducts = await axios.get(`${API_URL}/api/products`);
-          products = resProducts.data.products || resProducts.data || [];
+          const resProducts = await API.get('/products');
+          products = resProducts.data?.products || resProducts.data || [];
         } catch {
           products = JSON.parse(localStorage.getItem('royal_jewels_products') || '[]');
         }
 
         // 3. Fetch Contacts / Inquiries
         try {
-          const resContacts = await axios.get(`${API_URL}/api/contact`);
-          contacts = resContacts.data.contacts || resContacts.data || [];
+          const resContacts = await API.get('/contact');
+          contacts = resContacts.data?.contacts || resContacts.data || [];
         } catch {
           contacts = [];
         }
 
-        // Calculate Total Revenue
-        const revenue = orders.reduce((acc, curr) => acc + Number(curr.amount || curr.totalPrice || 0), 0);
+        // Calculate Total Revenue (handles both Number & formatted String like "₹12,999")
+        const revenue = orders.reduce((acc, curr) => {
+          const rawAmount = curr.amount ?? curr.totalPrice ?? 0;
+          const numericAmount = typeof rawAmount === 'number'
+            ? rawAmount
+            : Number(String(rawAmount).replace(/[^\d.]/g, '')) || 0;
+          return acc + numericAmount;
+        }, 0);
 
         // Calculate Pending Inquiries
-        const pending = contacts.filter(c => c.status === 'Pending').length;
+        const pending = Array.isArray(contacts)
+          ? contacts.filter((c) => c.status === 'Pending').length
+          : 0;
 
         setStats({
           totalRevenue: revenue,
           totalOrders: orders.length,
-          totalProducts: products.length,
+          totalProducts: Array.isArray(products) ? products.length : 0,
           pendingInquiries: pending
         });
       } catch (err) {
-        console.error("Error fetching dashboard metrics:", err);
+        console.error('Error fetching dashboard metrics:', err);
       } finally {
         setMetricsLoading(false);
       }
     };
 
     fetchDashboardMetrics();
-    const interval = setInterval(fetchDashboardMetrics, 15000); // Auto refresh every 15s
+    const interval = setInterval(fetchDashboardMetrics, 15000);
     return () => clearInterval(interval);
   }, []);
 
