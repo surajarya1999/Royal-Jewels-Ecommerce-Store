@@ -9,21 +9,22 @@ const OrderHistory = () => {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        const fetchOrders = async (currentUser) => {
-            setLoading(true);
+        let intervalId = null;
+
+        const fetchOrders = async (currentUser, isInitial = false) => {
+            if (isInitial) setLoading(true);
             try {
-                // Purana global shared key clean karein taaki cross-account leak na ho
                 localStorage.removeItem('royal_jewels_orders');
 
                 const userEmail = currentUser?.email?.toLowerCase().trim();
 
                 if (!userEmail) {
                     setOrders([]);
-                    setLoading(false);
+                    if (isInitial) setLoading(false);
                     return;
                 }
 
-                // 1. Backend MongoDB API se logged-in user ke orders fetch karein
+                // 1. Backend MongoDB API se logged-in user ke latest orders fetch karein
                 let fetchedOrders = [];
                 try {
                     const { data } = await API.get('/orders', {
@@ -41,21 +42,23 @@ const OrderHistory = () => {
                 const storageKey = `royal_jewels_orders_${userEmail}`;
                 const localOrders = JSON.parse(localStorage.getItem(storageKey) || '[]');
 
-                // 3. Combine & deduplicate by orderId / paymentId / _id
-                const combined = [...fetchedOrders, ...localOrders];
+                // 3. IMPORTANT: localOrders PEHLE, fetchedOrders BAAD MEIN — taaki MongoDB ka live status localStorage ko overwrite kare!
+                const combined = [...localOrders, ...fetchedOrders];
                 const uniqueOrders = Array.from(
                     new Map(
                         combined.map((o) => [o.orderId || o.paymentId || o._id, o])
                     ).values()
                 );
 
-                // 4. Strictly isi logged-in email ke orders filter karein (kabhi dusre user ka order na dikhayein)
-                const userFiltered = uniqueOrders.filter((o) => {
-                    const orderEmail = (o.userEmail || o.email || '').toLowerCase().trim();
-                    return orderEmail === userEmail;
-                });
+                // 4. Strictly isi logged-in email ke orders filter karein
+                const userFiltered = uniqueOrders
+                    .filter((o) => {
+                        const orderEmail = (o.userEmail || o.email || '').toLowerCase().trim();
+                        return orderEmail === userEmail;
+                    })
+                    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
 
-                // Agar MongoDB se fresh orders mil gaye hain toh local cache ko sync kar dein
+                // Fresh MongoDB status ke saath local cache update kar dein
                 if (userFiltered.length > 0) {
                     localStorage.setItem(storageKey, JSON.stringify(userFiltered));
                 }
@@ -63,17 +66,26 @@ const OrderHistory = () => {
                 setOrders(userFiltered);
             } catch (error) {
                 console.error("Error fetching order history:", error);
-                setOrders([]);
+                if (isInitial) setOrders([]);
             } finally {
-                setLoading(false);
+                if (isInitial) setLoading(false);
             }
         };
 
         const unsubscribe = auth.onAuthStateChanged((user) => {
-            fetchOrders(user);
+            fetchOrders(user, true);
+
+            if (intervalId) clearInterval(intervalId);
+            if (user) {
+                // Har 10 second mein live status sync (Admin se Shipped/Delivered hote hi update hoga)
+                intervalId = setInterval(() => fetchOrders(user, false), 10000);
+            }
         });
 
-        return () => unsubscribe();
+        return () => {
+            unsubscribe();
+            if (intervalId) clearInterval(intervalId);
+        };
     }, []);
 
     const getStepProgress = (status = 'Processing') => {
